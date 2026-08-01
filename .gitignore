@@ -7,6 +7,8 @@ build/
 # Environment variables
 .env
 *.env
+.env.*
+!.env.example
 
 # IDE files
 .vscode/
@@ -16,8 +18,39 @@ build/
 logs/
 *.log
 
-# Local database
+# Local database (chat history) - includes SQLite WAL/SHM sidecars
 chat_history.db
+chat_history.db-*
+*.sqlite
+*.sqlite3
+
+# ─── Secrets & session data - never commit ────────────────────────────
+# Perplexity browser profile: cookies, tokens and the logged-in Pro session.
+# Defaults to ~/.perplexity-mcp (outside the repo), but PERPLEXITY_BROWSER_DATA_DIR
+# can point anywhere - these patterns catch it if it lands in the tree.
+.perplexity-mcp/
+perplexity-profile/
+browser-data/
+user-data-dir/
+
+# Chromium profile artifacts, wherever they end up
+**/Default/Cookies*
+**/Default/Login Data*
+**/Default/Web Data*
+**/Local State
+**/Session Storage/
+**/IndexedDB/
+
+# Debug screenshots - fullPage captures of a logged-in session (see
+# CONFIG.DEBUG.CAPTURE_SCREENSHOTS). These can show your account email
+# and chat contents.
+debug_navigation_failed_*.png
+*-screenshot.png
+screenshots/
+
+# Puppeteer's downloaded browser, if cacheDirectory is ever pointed in-tree
+.cache/
+.local-chromium/
 
 # Lock file (User requested)
 package-lock.json
