@@ -2,6 +2,8 @@
 
 A minimalist research server implementing the Model Context Protocol (MCP) to deliver AI-powered research capabilities through Perplexity's web interface.
 
+This fork fixes the Chrome dependency, adds model and mode selection, and adds guidance for Claude and Cline installation and usage.
+
 [![MCP Compatible](https://img.shields.io/badge/MCP-Compatible-333)]()
 [![TypeScript Codebase](https://img.shields.io/badge/TypeScript-Codebase-333)]()
 [![Tests Passing](https://img.shields.io/badge/Tests-Passing-333)]()
