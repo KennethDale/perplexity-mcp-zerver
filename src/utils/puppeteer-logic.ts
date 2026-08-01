@@ -61,6 +61,52 @@ export function analyzeError(error: Error | string): ErrorAnalysis {
 }
 
 /**
+ * Recognise a failure caused by a missing or incompletely extracted Chrome for
+ * Testing download, and return actionable repair instructions.
+ *
+ * A partial extraction is the nastier case: the launcher stub still exists, so
+ * puppeteer.executablePath() reports the browser as installed and launch() dies
+ * with an opaque dlopen error about the missing Framework bundle.
+ *
+ * Returns null for anything else so unrelated errors propagate untouched.
+ */
+export function describeBrowserLaunchFailure(error: unknown): string | null {
+  const errorMsg = error instanceof Error ? error.message : String(error);
+  const lowerMsg = errorMsg.toLowerCase();
+
+  const mentionsBrowser =
+    lowerMsg.includes("chrome") || lowerMsg.includes("chromium") || lowerMsg.includes("puppeteer");
+
+  const isBrokenInstall =
+    // Partially extracted .app bundle - the Framework never made it to disk
+    lowerMsg.includes("dlopen") ||
+    lowerMsg.includes(".framework") ||
+    // Puppeteer's own "browser was never downloaded" messages
+    lowerMsg.includes("could not find chrome") ||
+    lowerMsg.includes("could not find browser") ||
+    lowerMsg.includes("failed to launch the browser process") ||
+    // Executable path resolves to nothing
+    (lowerMsg.includes("enoent") && mentionsBrowser);
+
+  if (!isBrokenInstall) return null;
+
+  return [
+    "Chrome for Testing is missing or was only partially extracted.",
+    "",
+    "This project never uses your system browser - Puppeteer downloads its own",
+    "Chrome for Testing into ~/.cache/puppeteer. Reinstall it with the CLI pinned",
+    "to this project's Puppeteer version:",
+    "",
+    "  ./node_modules/.bin/puppeteer browsers install chrome",
+    "",
+    "Avoid `npx puppeteer browsers install chrome` - that fetches the latest",
+    "Puppeteer and installs a Chrome build this project will ignore.",
+    "",
+    `Original error: ${errorMsg}`,
+  ].join("\n");
+}
+
+/**
  * Generate non-cryptographic jitter for retry delays
  * Note: Math.random() is safe here - only used for timing distribution, not security
  */

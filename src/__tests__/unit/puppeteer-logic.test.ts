@@ -61,6 +61,48 @@ describe("Puppeteer Logic Utilities", () => {
     });
   });
 
+  describe("Browser Launch Failure Diagnosis", () => {
+    it("should detect a partially extracted Chrome bundle", async () => {
+      const { describeBrowserLaunchFailure } = await import("../../utils/puppeteer-logic.js");
+
+      const dlopenError = new Error(
+        "dlopen /Users/x/.cache/puppeteer/chrome/mac_arm-137.0.7151.70/chrome-mac-arm64/Google Chrome for Testing.app/Contents/Frameworks/Google Chrome for Testing Framework.framework/Versions/137.0.7151.70/Google Chrome for Testing Framework (no such file)",
+      );
+      const guidance = describeBrowserLaunchFailure(dlopenError);
+
+      expect(guidance).toContain("./node_modules/.bin/puppeteer browsers install chrome");
+      expect(guidance).toContain(dlopenError.message);
+    });
+
+    it("should detect a browser that was never downloaded", async () => {
+      const { describeBrowserLaunchFailure } = await import("../../utils/puppeteer-logic.js");
+
+      const missingError = new Error("Could not find Chrome (ver. 137.0.7151.70)");
+
+      expect(describeBrowserLaunchFailure(missingError)).toContain("browsers install chrome");
+    });
+
+    it("should warn against the unpinned npx command", async () => {
+      const { describeBrowserLaunchFailure } = await import("../../utils/puppeteer-logic.js");
+
+      const guidance = describeBrowserLaunchFailure(
+        new Error("Failed to launch the browser process"),
+      );
+
+      expect(guidance).toContain("npx puppeteer");
+    });
+
+    it("should return null for unrelated errors", async () => {
+      const { describeBrowserLaunchFailure } = await import("../../utils/puppeteer-logic.js");
+
+      expect(
+        describeBrowserLaunchFailure(new Error("Navigation timeout of 30000 ms exceeded")),
+      ).toBeNull();
+      expect(describeBrowserLaunchFailure(new Error("net::ERR_CONNECTION_REFUSED"))).toBeNull();
+      expect(describeBrowserLaunchFailure("Attached frame detached")).toBeNull();
+    });
+  });
+
   describe("Recovery Level Determination", () => {
     it("should determine level 1 recovery for minor errors", async () => {
       const { determineRecoveryLevel } = await import("../../utils/puppeteer-logic.js");

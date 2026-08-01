@@ -47,3 +47,6 @@ coverage/coverage-final.json
 #bun
 bun.lockb
 bun.lock
+
+# macOS
+.DS_Store

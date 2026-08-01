@@ -50,6 +50,12 @@ Persistent conversations with context history
 ### Prerequisites
 - Bun runtime
 - Node.js 18+ (for TypeScript compilation)
+- ~350 MB of free disk space for the browser (see below)
+
+You do **not** need Google Chrome installed. On `bun install`, Puppeteer downloads
+its own pinned *Chrome for Testing* build into `~/.cache/puppeteer`. It is never
+installed into `/Applications`, has no auto-updater, and is not registered with
+your OS — deleting that directory removes it completely.
 
 ### Installation
 ```bash
@@ -122,6 +128,27 @@ A browser window will open. **Log in using email** (recommended for best compati
 1. Verify absolute path in configuration
 2. Confirm Node.js installation with `node -v`
 3. Ensure build completed successfully
+
+**Browser Fails to Launch**
+
+Errors mentioning `dlopen`, a missing `.framework`, or `Could not find Chrome` mean
+the Chrome for Testing download is missing or was only partially extracted.
+Reinstall it with the CLI pinned to this project's Puppeteer version:
+
+```bash
+./node_modules/.bin/puppeteer browsers install chrome
+```
+
+Do **not** use `npx puppeteer browsers install chrome` — `npx` fetches the *latest*
+Puppeteer and installs the Chrome build that version pins, which this project will
+ignore. The install can also appear to succeed while leaving a truncated bundle
+behind; if the problem persists, delete `~/.cache/puppeteer/chrome` first and rerun
+the command above.
+
+**`bun run login` Fails to Open**
+- `bun run login` runs the compiled `build/login.js`, so run `bun run build` first
+- Stop the MCP server before logging in — both share the `~/.perplexity-mcp` profile
+  and the second one to start will be blocked by the profile lock
 
 **Content Extraction**
 - GitHub paths must use full repository URLs

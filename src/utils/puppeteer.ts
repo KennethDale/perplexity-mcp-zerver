@@ -9,6 +9,7 @@ import { logError, logInfo, logWarn } from "./logging.js";
 import {
   analyzeError,
   calculateRetryDelay,
+  describeBrowserLaunchFailure,
   determineRecoveryLevel,
   generateBrowserArgs,
   getCaptchaSelectors,
@@ -36,11 +37,19 @@ export async function initializeBrowser(ctx: PuppeteerContext) {
       );
     }
 
-    const browser = await puppeteer.launch({
-      headless,
-      args: browserArgs,
-      userDataDir: CONFIG.USE_PERSISTENT_PROFILE ? CONFIG.BROWSER_DATA_DIR : undefined,
-    });
+    let browser: Browser;
+    try {
+      browser = await puppeteer.launch({
+        headless,
+        args: browserArgs,
+        userDataDir: CONFIG.USE_PERSISTENT_PROFILE ? CONFIG.BROWSER_DATA_DIR : undefined,
+      });
+    } catch (launchError) {
+      // Surface install-repair steps rather than an opaque dlopen dump
+      const guidance = describeBrowserLaunchFailure(launchError);
+      if (guidance) logError(guidance);
+      throw launchError;
+    }
     ctx.setBrowser(browser);
     const page = await browser.newPage();
     ctx.setPage(page);

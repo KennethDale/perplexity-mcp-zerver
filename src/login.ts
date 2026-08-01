@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import puppeteer from "puppeteer";
 import { CONFIG } from "./server/config.js";
-import { generateBrowserArgs } from "./utils/puppeteer-logic.js";
+import { describeBrowserLaunchFailure } from "./utils/puppeteer-logic.js";
 
 const PERPLEXITY_URL = "https://www.perplexity.ai";
 
@@ -55,6 +55,17 @@ async function setupBrowserEvasion(page: import("puppeteer").Page) {
     });
 }
 
+/**
+ * Print repair instructions for a broken Chrome install and exit. Anything that
+ * isn't a browser-install problem is rethrown for the generic handler.
+ */
+function failWithBrowserGuidance(error: unknown): never {
+    const guidance = describeBrowserLaunchFailure(error);
+    if (!guidance) throw error;
+    console.error(`\n❌ ${guidance}\n`);
+    process.exit(1);
+}
+
 async function main() {
     console.log("🔐 Perplexity Pro Account Login\n");
 
@@ -66,23 +77,36 @@ async function main() {
     }
 
     console.log(`📂 Using profile directory: ${profileDir}\n`);
+
+    // Catches the "never downloaded" case up front. It does NOT catch a partial
+    // extraction - the launcher stub still exists there, so the try/catch below
+    // is what covers that.
+    if (!existsSync(puppeteer.executablePath())) {
+        failWithBrowserGuidance(new Error(`Could not find Chrome at ${puppeteer.executablePath()}`));
+    }
+
     console.log("🌐 Opening browser...\n");
 
     // Use minimal args for interactive login - avoid aggressive flags that break UI
-    const browser = await puppeteer.launch({
-        headless: false,
-        args: [
-            "--no-sandbox",
-            "--disable-setuid-sandbox",
-            "--disable-infobars",
-            "--window-size=1280,720",
-            "--disable-blink-features=AutomationControlled", // Critical for Cloudflare
-            "--disable-web-security", // Critical for CORS (Perplexity assets)
-            "--disable-features=IsolateOrigins,site-per-process", // Critical for CORS
-        ],
-        userDataDir: profileDir,
-        ignoreDefaultArgs: ["--enable-automation"], // Hide "Chrome is being controlled by automated test software"
-    });
+    let browser: import("puppeteer").Browser;
+    try {
+        browser = await puppeteer.launch({
+            headless: false,
+            args: [
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-infobars",
+                "--window-size=1280,720",
+                "--disable-blink-features=AutomationControlled", // Critical for Cloudflare
+                "--disable-web-security", // Critical for CORS (Perplexity assets)
+                "--disable-features=IsolateOrigins,site-per-process", // Critical for CORS
+            ],
+            userDataDir: profileDir,
+            ignoreDefaultArgs: ["--enable-automation"], // Hide "Chrome is being controlled by automated test software"
+        });
+    } catch (err) {
+        failWithBrowserGuidance(err);
+    }
 
     // Use the existing page (don't create a new one - that leaves about:blank open)
     const pages = await browser.pages();
