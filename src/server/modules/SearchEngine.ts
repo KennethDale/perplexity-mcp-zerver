@@ -2,16 +2,36 @@
  * SearchEngine - Handles search operations and answer extraction
  * Focused, testable module for Perplexity search functionality
  */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import type { Page } from "puppeteer";
-import type { IBrowserManager, ISearchEngine } from "../../types/index.js";
+import type {
+  GeneratedImage,
+  ImageGenerationOptions,
+  ImageGenerationResult,
+  IBrowserManager,
+  IModelSelector,
+  ModeProfile,
+  ISearchEngine,
+  SearchOptions,
+} from "../../types/index.js";
 import { logError, logInfo, logWarn } from "../../utils/logging.js";
 import { retryOperation } from "../../utils/puppeteer.js";
+import { isNonRetryableError, resolveModeProfile } from "../../utils/puppeteer-logic.js";
 import { CONFIG } from "../config.js";
 
 export class SearchEngine implements ISearchEngine {
-  constructor(private readonly browserManager: IBrowserManager) {}
+  constructor(
+    private readonly browserManager: IBrowserManager,
+    private readonly modelSelector?: IModelSelector,
+  ) {}
 
-  async performSearch(query: string): Promise<string> {
+  async performSearch(query: string, options: SearchOptions = {}): Promise<string> {
+    // Timing is derived from the requested mode: deep research runs for minutes
+    // and would otherwise trip the timeouts tuned for a plain search.
+    const profile = resolveModeProfile(options.mode);
+
     // Set a global timeout for the entire operation with buffer for MCP
     const operationTimeout = setTimeout(() => {
       logError("Global operation timeout reached, initiating recovery...");
@@ -20,7 +40,7 @@ export class SearchEngine implements ISearchEngine {
           error: err instanceof Error ? err.message : String(err),
         });
       });
-    }, CONFIG.PAGE_TIMEOUT - CONFIG.MCP_TIMEOUT_BUFFER);
+    }, profile.operationTimeoutMs);
 
     try {
       // Ensure browser is ready
@@ -58,17 +78,31 @@ export class SearchEngine implements ISearchEngine {
 
         logInfo(`Found search input with selector: ${selector}`);
 
+        // Reconcile the model/mode pickers before typing. This always runs:
+        // Perplexity persists the model to the account, so an unspecified
+        // request has to be reset to the default rather than inheriting
+        // whatever a previous request selected.
+        if (this.modelSelector) {
+          await this.modelSelector.applySelection(options);
+        }
+
         // Perform the search
         await this.executeSearch(page, selector, query);
 
         // Wait for and extract the answer
-        const answer = await this.waitForCompleteAnswer(page);
+        const answer = await this.waitForCompleteAnswer(page, profile);
         return answer;
-      }, CONFIG.MAX_RETRIES);
+      }, profile.maxRetries);
     } catch (error) {
       logError("Search operation failed after all retries:", {
         error: error instanceof Error ? error.message : String(error),
       });
+
+      // A rejected model or mode is the caller's to fix, not a transient
+      // failure - return it verbatim instead of burying it in retry advice.
+      if (isNonRetryableError(error)) {
+        return error instanceof Error ? error.message : String(error);
+      }
 
       // Handle specific error cases with user-friendly messages
       if (error instanceof Error) {
@@ -98,6 +132,112 @@ export class SearchEngine implements ISearchEngine {
     }
   }
 
+  /**
+   * Ask Perplexity to generate an image and save the result to disk.
+   *
+   * Image generation runs through the ordinary composer: Perplexity routes an
+   * image request to its image model and renders the result as an <img
+   * alt="generated-image.png"> served from a signed S3 URL that expires within
+   * about half an hour, so every image is downloaded immediately. Never retried
+   * after submission: a retry would generate (and bill) a second image.
+   */
+  async generateImage(prompt: string, options: ImageGenerationOptions = {}): Promise<ImageGenerationResult> {
+    if (!this.browserManager.isReady()) {
+      await this.browserManager.initialize();
+    }
+    this.browserManager.resetIdleTimeout();
+
+    // Everything up to submission is safe to retry; nothing after it is.
+    const { page, selector } = await retryOperation(
+      this.browserManager.getPuppeteerContext(),
+      async () => {
+        await this.browserManager.navigateToPerplexity();
+        const current = this.browserManager.getPage();
+        if (!current || current.mainFrame().isDetached()) throw new Error("Page not initialized");
+        const input = await this.browserManager.waitForSearchInput();
+        if (!input) throw new Error("Search input not found");
+        if (this.modelSelector) {
+          await this.modelSelector.applySelection(options.model ? { model: options.model } : {});
+        }
+        return { page: current, selector: input };
+      },
+      3,
+    );
+    await this.executeSearch(page, selector, prompt);
+
+    const found = await this.waitForGeneratedImages(page, CONFIG.IMAGE_WAIT_MS);
+    const sessionUrl = page.url();
+    if (found.urls.length === 0) {
+      return { images: [], text: found.text || "Perplexity returned no image.", sessionUrl };
+    }
+
+    const dir = resolveOutputDir(options.outputDir);
+    mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const slug = prompt.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "image";
+
+    const images: GeneratedImage[] = [];
+    for (const [index, image] of found.urls.entries()) {
+      const response = await fetch(image.url);
+      if (!response.ok) throw new Error(`Downloading generated image failed: HTTP ${response.status}`);
+      const mimeType = (response.headers.get("content-type") ?? "image/png").split(";")[0]?.trim() || "image/png";
+      const ext = mimeType.includes("jpeg") ? "jpg" : (mimeType.split("/")[1] ?? "png");
+      const buffer = Buffer.from(await response.arrayBuffer());
+      const path = join(dir, `${stamp}-${slug}-${index + 1}.${ext}`);
+      writeFileSync(path, buffer);
+      images.push({ path, mimeType, bytes: buffer.length, width: image.width, height: image.height });
+      logInfo(`Saved generated image to ${path}`);
+    }
+    return { images, text: found.text, sessionUrl };
+  }
+
+  /** Poll until generated images have loaded and stopped changing, or text-only output settles. */
+  private async waitForGeneratedImages(
+    page: Page,
+    timeoutMs: number,
+  ): Promise<{ urls: { url: string; width: number; height: number }[]; text: string }> {
+    const started = Date.now();
+    let lastKey = "";
+    let stable = 0;
+    let latest: { urls: { url: string; width: number; height: number }[]; text: string; finished: boolean } = {
+      urls: [],
+      text: "",
+      finished: false,
+    };
+    while (Date.now() - started < timeoutMs) {
+      await new Promise((r) => setTimeout(r, 1500));
+      latest = await page.evaluate(() => {
+        const seen = new Set<string>();
+        const urls = Array.from(document.querySelectorAll("img"))
+          .filter((img) => {
+            const src = img.currentSrc || img.src;
+            return (img.alt || "").startsWith("generated-image") || /user-gen-media-assets/.test(src);
+          })
+          .filter((img) => img.complete && img.naturalWidth > 0)
+          .map((img) => ({ url: img.currentSrc || img.src, width: img.naturalWidth, height: img.naturalHeight }))
+          .filter((img) => {
+            const key = img.url.split("?")[0] ?? img.url;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+        const text = Array.from(document.querySelectorAll(".prose"))
+          .map((el) => (el as HTMLElement).innerText.trim())
+          .filter(Boolean)
+          .join("\n\n");
+        const finished = /\bFinished\b/.test((document.querySelector("main") as HTMLElement | null)?.innerText ?? "");
+        return { urls, text, finished };
+      });
+      const key = `${latest.urls.length}:${latest.text.length}:${latest.finished}`;
+      stable = key === lastKey ? stable + 1 : 0;
+      lastKey = key;
+      if (latest.urls.length > 0 && stable >= 2) return latest;
+      if (latest.urls.length === 0 && latest.finished && latest.text.length > 0 && stable >= 4) return latest;
+    }
+    if (latest.urls.length > 0) return latest;
+    throw new Error("Timed out waiting for Perplexity to generate the image");
+  }
+
   private async executeSearch(page: Page, selector: string, query: string): Promise<void> {
     logInfo(`Executing search for: "${query.substring(0, 50)}${query.length > 50 ? "..." : ""}"`);
 
@@ -125,7 +265,7 @@ export class SearchEngine implements ISearchEngine {
     logInfo("Search query submitted successfully");
   }
 
-  private async waitForCompleteAnswer(page: Page): Promise<string> {
+  private async waitForCompleteAnswer(page: Page, profile: ModeProfile): Promise<string> {
     logInfo("Waiting for search response...");
 
     // First, wait for any response elements to appear
@@ -167,21 +307,25 @@ export class SearchEngine implements ISearchEngine {
     }
 
     // Now wait for the complete answer using the sophisticated algorithm
-    const answer = await this.extractCompleteAnswer(page);
+    const answer = await this.extractCompleteAnswer(page, profile);
     logInfo(`Answer received (${answer.length} characters)`);
 
     return answer;
   }
 
-  private async extractCompleteAnswer(page: Page): Promise<string> {
+  private async extractCompleteAnswer(page: Page, profile: ModeProfile): Promise<string> {
     // Set a timeout to ensure we don't wait indefinitely, but make it much longer
     const timeoutPromise = new Promise<string>((_, reject) => {
       setTimeout(() => {
         reject(new Error('Waiting for complete answer timed out'));
-      }, CONFIG.ANSWER_WAIT_TIMEOUT); // Use the dedicated answer wait timeout
+      }, profile.answerWaitMs); // Mode-derived; `default` keeps the historical value
     });
 
-    const answerPromise = page.evaluate(async () => {
+    const answerPromise = page.evaluate(async (timing: {
+      maxAttempts: number;
+      checkInterval: number;
+      stabilityScale: number;
+    }) => {
       // Security: URL scheme blocklist for preventing code injection attacks
       const BLOCKED_URL_SCHEMES = [
         "java" + "script:", // Prevents eval-like code execution
@@ -221,8 +365,10 @@ export class SearchEngine implements ISearchEngine {
       let lastLength = 0;
       let stabilityCounter = 0;
       let noChangeCounter = 0;
-      const maxAttempts = 60; // Restored from backup for better answer quality
-      const checkInterval = 600; // Restored from backup
+      const { maxAttempts, checkInterval, stabilityScale } = timing;
+      // Long modes stream intermediate content that briefly looks settled;
+      // scaling the stability thresholds stops extraction ending on a partial.
+      const scale = (n: number) => Math.max(1, Math.round(n * stabilityScale));
 
       for (let i = 0; i < maxAttempts; i++) {
         await new Promise((resolve) => setTimeout(resolve, checkInterval));
@@ -238,13 +384,13 @@ export class SearchEngine implements ISearchEngine {
             stabilityCounter++;
             noChangeCounter++;
 
-            if (currentLength > 1000 && stabilityCounter >= 3) {
+            if (currentLength > 1000 && stabilityCounter >= scale(3)) {
               console.log('Long answer stabilized, exiting early');
               break;
-            } else if (currentLength > 500 && stabilityCounter >= 4) {
+            } else if (currentLength > 500 && stabilityCounter >= scale(4)) {
               console.log('Medium answer stabilized, exiting');
               break;
-            } else if (stabilityCounter >= 5) {
+            } else if (stabilityCounter >= scale(5)) {
               console.log('Short answer stabilized, exiting');
               break;
             }
@@ -254,7 +400,7 @@ export class SearchEngine implements ISearchEngine {
           }
           lastAnswer = currentAnswer;
 
-          if (noChangeCounter >= 10 && currentLength > 200) {
+          if (noChangeCounter >= scale(10) && currentLength > 200) {
             console.log('Content stopped growing but has sufficient information');
             break;
           }
@@ -265,12 +411,16 @@ export class SearchEngine implements ISearchEngine {
           lastProse?.textContent?.includes('?') ||
           lastProse?.textContent?.includes('!');
 
-        if (isComplete && stabilityCounter >= 2 && currentLength > 100) {
+        if (isComplete && stabilityCounter >= scale(2) && currentLength > 100) {
           console.log('Completion indicators found, exiting');
           break;
         }
       }
       return lastAnswer || 'No answer content found. The website may be experiencing issues.';
+    }, {
+      maxAttempts: profile.pollAttempts,
+      checkInterval: profile.pollIntervalMs,
+      stabilityScale: profile.stabilityScale,
     });
 
     try {
@@ -377,4 +527,10 @@ export class SearchEngine implements ISearchEngine {
 
     return `The search operation could not be completed. Error: ${errorMessage}. Please try again later with a more specific query.`;
   }
+}
+
+function resolveOutputDir(dir?: string): string {
+  if (!dir) return CONFIG.IMAGE_OUTPUT_DIR;
+  if (dir === "~" || dir.startsWith("~/")) return join(homedir(), dir.slice(1));
+  return resolve(dir);
 }

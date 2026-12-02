@@ -24,6 +24,7 @@ export type {
 // ─── TOOL & SEARCH TYPES ──────────────────────────────────────────────
 export type {
   ISearchEngine,
+  IModelSelector,
   ToolHandler,
   ToolHandlersRegistry,
   ChatPerplexityArgs,
@@ -32,7 +33,19 @@ export type {
   FindApisArgs,
   CheckDeprecatedCodeArgs,
   SearchArgs,
+  ListPerplexityModelsArgs,
   ToolArgs,
+  PickerOption,
+  ModelOption,
+  ModeOption,
+  PickerCatalog,
+  SearchOptions,
+  ModeProfile,
+  GenerateImageArgs,
+  GeneratedImage,
+  ImageGenerationOptions,
+  ImageGenerationResult,
+  ToolContentResult,
 } from "./tools.js";
 
 // ─── SERVER TYPES ─────────────────────────────────────────────────────

@@ -52,6 +52,18 @@ vi.mock("../../server/config.js", () => ({
     MCP_TIMEOUT_BUFFER: 60000,
     RECOVERY_WAIT_TIME: 5000,
     ANSWER_WAIT_TIMEOUT: 120000,
+    DEFAULT_MODEL_LABEL: "Best",
+    DEFAULT_MODE_LABEL: "Search",
+    MODE_PROFILES: {
+      default: {
+        answerWaitMs: 120000,
+        operationTimeoutMs: 120000,
+        pollAttempts: 60,
+        pollIntervalMs: 600,
+        stabilityScale: 1,
+        maxRetries: 3,
+      },
+    },
   },
 }));
 

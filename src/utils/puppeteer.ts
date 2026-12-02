@@ -14,6 +14,7 @@ import {
   generateBrowserArgs,
   getCaptchaSelectors,
   getSearchInputSelectors,
+  isNonRetryableError,
 } from "./puppeteer-logic.js";
 
 export async function initializeBrowser(ctx: PuppeteerContext) {
@@ -311,7 +312,9 @@ export async function waitForSearchInput(
   const primarySelector = '[role="textbox"]';
   try {
     const element = await page.waitForSelector(primarySelector, {
-      timeout: 2000,
+      // The composer hydrates well after domcontentloaded; 2 s regularly
+      // missed it and sent the whole search into navigation recovery.
+      timeout: Math.min(timeout, 15000),
       visible: true,
     });
     if (element) {
@@ -765,7 +768,9 @@ async function handleRetryError(
 export async function retryOperation<T>(
   ctx: PuppeteerContext,
   operation: () => Promise<T>,
-  maxRetries = CONFIG.MAX_RETRIES,
+  // Explicitly widened: CONFIG is `as const`, so inference would pin this to
+  // the literal 10 and reject mode-derived retry counts.
+  maxRetries: number = CONFIG.MAX_RETRIES,
 ): Promise<T> {
   let lastError: Error | null = null;
   let consecutiveTimeouts = 0;
@@ -787,6 +792,13 @@ export async function retryOperation<T>(
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error));
       logError(`Attempt ${i + 1} failed: ${error}`);
+
+      // Bad input fails the same way every time; retrying only makes the
+      // caller wait minutes for an identical message.
+      if (isNonRetryableError(error)) {
+        logError("Error is not retryable; giving up immediately.");
+        throw lastError;
+      }
 
       if (i === maxRetries - 1) {
         logError(`Maximum retry attempts (${maxRetries}) reached. Giving up.`);

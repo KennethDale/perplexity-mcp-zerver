@@ -42,6 +42,11 @@ export function setupToolHandlers(server: Server, toolHandlers: ToolHandlersRegi
       if (toolHandlers[name]) {
         const result = await toolHandlers[name](args || {});
 
+        // Handlers that return mixed content (e.g. generate_image) pass it through.
+        if (typeof result !== "string") {
+          return { ...result };
+        }
+
         // Special case for chat to return chat_id
         if (name === "chat_perplexity") {
           const chatArgs = (args || {}) as unknown as ChatPerplexityArgs;

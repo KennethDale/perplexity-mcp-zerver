@@ -4,7 +4,7 @@ import { TOOL_SCHEMAS } from "../../schema/toolSchemas.js";
 describe("Tool Schemas", () => {
   describe("Schema Structure Validation", () => {
     it("should have all required tools", () => {
-      expect(TOOL_SCHEMAS).toHaveLength(6);
+      expect(TOOL_SCHEMAS).toHaveLength(8);
 
       const toolNames = TOOL_SCHEMAS.map((schema) => schema.name);
       expect(toolNames).toContain("chat_perplexity");
@@ -13,6 +13,7 @@ describe("Tool Schemas", () => {
       expect(toolNames).toContain("get_documentation");
       expect(toolNames).toContain("find_apis");
       expect(toolNames).toContain("check_deprecated_code");
+      expect(toolNames).toContain("list_perplexity_models");
     });
 
     it("should have valid schema structure for each tool", () => {
