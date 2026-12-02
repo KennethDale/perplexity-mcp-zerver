@@ -2,7 +2,7 @@
 
 A minimalist research server implementing the Model Context Protocol (MCP) to deliver AI-powered research capabilities through Perplexity's web interface.
 
-This is a fork of [wysh3/perplexity-mcp-zerver](https://github.com/wysh3/perplexity-mcp-zerver) that adds Pro-account support: a persistent logged-in browser profile, per-request **model**, **mode** and **thinking** selection, a `list_perplexity_models` tool, and `generate_image`. See [Origins & License](#origins--license) for credits.
+This is a fork of [wysh3/perplexity-mcp-zerver](https://github.com/wysh3/perplexity-mcp-zerver). It fixes the Chrome dependency, adds Pro-account support (a persistent logged-in browser profile, per-request **model**, **mode** and **thinking** selection, a `list_perplexity_models` tool and `generate_image`), and adds guidance for Claude and Cline installation and usage. See [Origins & License](#origins--license) for credits.
 
 [![MCP Compatible](https://img.shields.io/badge/MCP-Compatible-333)]()
 [![TypeScript Codebase](https://img.shields.io/badge/TypeScript-Codebase-333)]()
