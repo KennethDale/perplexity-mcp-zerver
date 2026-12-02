@@ -5,14 +5,23 @@
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type {
+  ChatPerplexityArgs,
+  GenerateImageArgs,
   IBrowserManager,
   IDatabaseManager,
+  IModelSelector,
   ISearchEngine,
+  ListPerplexityModelsArgs,
+  SearchArgs,
   ServerDependencies,
+  ToolContentResult,
 } from "../types/index.js";
+import { readFileSync } from "node:fs";
 import { logError, logInfo } from "../utils/logging.js";
+import { readCatalog } from "../utils/modelCatalog.js";
 import { BrowserManager } from "./modules/BrowserManager.js";
 import { DatabaseManager } from "./modules/DatabaseManager.js";
+import { ModelSelector } from "./modules/ModelSelector.js";
 import { SearchEngine } from "./modules/SearchEngine.js";
 import { createToolHandlersRegistry, setupToolHandlers } from "./toolHandlerSetup.js";
 
@@ -25,12 +34,13 @@ export class PerplexityServer {
   private readonly browserManager: IBrowserManager;
   private readonly searchEngine: ISearchEngine;
   private readonly databaseManager: IDatabaseManager;
+  private readonly modelSelector: IModelSelector;
 
   constructor(dependencies?: ServerDependencies) {
     try {
       // Initialize MCP Server
       this.server = new Server(
-        { name: "perplexity-server", version: "0.2.0" },
+        { name: "perplexity-server", version: "0.4.0" },
         {
           capabilities: {
             tools: {
@@ -43,7 +53,9 @@ export class PerplexityServer {
       // Initialize modules with dependency injection
       this.databaseManager = dependencies?.databaseManager ?? new DatabaseManager();
       this.browserManager = dependencies?.browserManager ?? new BrowserManager();
-      this.searchEngine = dependencies?.searchEngine ?? new SearchEngine(this.browserManager);
+      this.modelSelector = dependencies?.modelSelector ?? new ModelSelector(this.browserManager);
+      this.searchEngine =
+        dependencies?.searchEngine ?? new SearchEngine(this.browserManager, this.modelSelector);
 
       // Initialize database
       this.databaseManager.initialize();
@@ -97,10 +109,14 @@ export class PerplexityServer {
 
   // Tool handler implementations
   private async handleChatPerplexity(args: Record<string, unknown>): Promise<string> {
-    const typedArgs = args as { message: string; chat_id?: string };
+    const typedArgs = args as unknown as ChatPerplexityArgs;
 
     // Use modular search engine
-    const searchResult = await this.searchEngine.performSearch(typedArgs.message);
+    const searchResult = await this.searchEngine.performSearch(typedArgs.message, {
+      ...(typedArgs.model ? { model: typedArgs.model } : {}),
+      ...(typedArgs.mode ? { mode: typedArgs.mode } : {}),
+      ...(typeof typedArgs.thinking === "boolean" ? { thinking: typedArgs.thinking } : {}),
+    });
 
     // Use modular database manager
     const getChatHistoryFn = (chatId: string) => this.databaseManager.getChatHistory(chatId);
@@ -144,13 +160,62 @@ export class PerplexityServer {
   }
 
   private async handleSearch(args: Record<string, unknown>): Promise<string> {
-    const typedArgs = args as {
-      query: string;
-      detail_level?: "brief" | "normal" | "detailed";
-      stream?: boolean;
-    };
+    const typedArgs = args as unknown as SearchArgs;
 
-    return await this.searchEngine.performSearch(typedArgs.query);
+    return await this.searchEngine.performSearch(typedArgs.query, {
+      ...(typedArgs.model ? { model: typedArgs.model } : {}),
+      ...(typedArgs.mode ? { mode: typedArgs.mode } : {}),
+      ...(typeof typedArgs.thinking === "boolean" ? { thinking: typedArgs.thinking } : {}),
+    });
+  }
+
+  /**
+   * Generate an image through Perplexity and save it locally. Returns the file
+   * paths as JSON text, plus the images themselves when include_image is set.
+   */
+  private async handleGenerateImage(args: Record<string, unknown>): Promise<ToolContentResult> {
+    const typedArgs = args as unknown as GenerateImageArgs;
+    if (!typedArgs.prompt || typeof typedArgs.prompt !== "string") {
+      throw new Error("'prompt' is required");
+    }
+    if (!this.searchEngine.generateImage) {
+      throw new Error("Image generation is not supported by this search engine");
+    }
+    const result = await this.searchEngine.generateImage(typedArgs.prompt, {
+      ...(typedArgs.model ? { model: typedArgs.model } : {}),
+      ...(typedArgs.output_dir ? { outputDir: typedArgs.output_dir } : {}),
+    });
+    const content: ToolContentResult["content"] = [{ type: "text", text: JSON.stringify(result, null, 2) }];
+    if (typedArgs.include_image) {
+      for (const image of result.images) {
+        content.push({ type: "image", data: readFileSync(image.path).toString("base64"), mimeType: image.mimeType });
+      }
+    }
+    return { content };
+  }
+
+  /**
+   * Report the models and modes this account can actually use.
+   *
+   * Reads the live pickers by default; `refresh: false` answers from the cached
+   * catalog when one exists, which avoids launching a browser just to list.
+   */
+  private async handleListPerplexityModels(args: Record<string, unknown>): Promise<string> {
+    const typedArgs = args as ListPerplexityModelsArgs;
+
+    if (typedArgs.refresh === false) {
+      const cached = readCatalog();
+      if (cached) {
+        return JSON.stringify(
+          { models: cached.models, modes: cached.modes, stale: true, capturedAt: cached.capturedAt },
+          null,
+          2,
+        );
+      }
+    }
+
+    const catalog = await this.modelSelector.listOptions();
+    return JSON.stringify(catalog, null, 2);
   }
 
   private async handleExtractUrlContent(args: Record<string, unknown>): Promise<string> {
@@ -180,6 +245,8 @@ export class PerplexityServer {
       check_deprecated_code: this.handleCheckDeprecatedCode.bind(this),
       search: this.handleSearch.bind(this),
       extract_url_content: this.handleExtractUrlContent.bind(this),
+      list_perplexity_models: this.handleListPerplexityModels.bind(this),
+      generate_image: this.handleGenerateImage.bind(this),
     });
 
     setupToolHandlers(this.server, toolHandlers);
@@ -217,6 +284,8 @@ export class PerplexityServer {
       check_deprecated_code: this.handleCheckDeprecatedCode.bind(this),
       search: this.handleSearch.bind(this),
       extract_url_content: this.handleExtractUrlContent.bind(this),
+      list_perplexity_models: this.handleListPerplexityModels.bind(this),
+      generate_image: this.handleGenerateImage.bind(this),
     };
   }
 

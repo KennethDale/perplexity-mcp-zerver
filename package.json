@@ -1,12 +1,13 @@
 {
   "name": "perplexity-mcp-zerver",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "MCP server using Puppeteer to interact with Perplexity.ai without an API key.",
   "main": "build/main.js",
   "scripts": {
     "build": "tsc",
     "start": "bun build/main.js",
     "login": "bun build/login.js",
+    "inspect": "bun build/scripts/inspectComposer.js",
     "test": "vitest",
     "test:run": "vitest run",
     "test:coverage": "vitest run --coverage",
